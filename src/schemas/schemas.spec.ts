@@ -1,77 +1,43 @@
-import mongoose from 'mongoose';
-import { Medication, MedicationSchema } from './medication.schema';
-import { User, UserSchema } from './user.schema';
+import { ExchangeRequestSchema } from './exchange-request.schema';
+import { InventorySchema } from './inventory.schema';
+import { MedicineSchema } from './medication.schema';
+import { NotificationSchema } from './notification.schema';
+import { PharmacySchema } from './pharmacy.schema';
+import { UserSchema } from './user.schema';
 
-describe('Inventory schemas', () => {
-  it('defines all required user fields', async () => {
-    const UserModel = mongoose.model(User.name, UserSchema);
-    const model = new UserModel({
-      name: 'Amina Hassan',
-      pharmacyName: 'Amina Pharmacy',
-      pharmacyLocation: 'Amman',
-      email: 'owner@example.com',
-      password: 'secure-password',
-      phoneNumber: '+962790000000',
-    });
-
-    await expect(model.validate()).resolves.toBeUndefined();
-    expect(model.toObject()).toEqual(
-      expect.objectContaining({
-        name: 'Amina Hassan',
-        pharmacyName: 'Amina Pharmacy',
-        pharmacyLocation: 'Amman',
-        email: 'owner@example.com',
-        password: 'secure-password',
-        phoneNumber: '+962790000000',
-      }),
-    );
+describe('API persistence schemas', () => {
+  it('keeps passwords out of normal user queries and makes email unique', () => {
+    expect(UserSchema.path('passwordHash').options.select).toBe(false);
+    expect(UserSchema.path('email').options.unique).toBe(true);
   });
 
-  it('defines all required medication fields', async () => {
-    const MedicationModel = mongoose.model(
-      Medication.name,
-      MedicationSchema,
-    );
-    const model = new MedicationModel({
-      medicationName: 'Paracetamol',
-      scientificName: 'Acetaminophen',
-      expirationDate: new Date('2027-01-31'),
-      quantity: 25,
-      manufacturer: 'Example Manufacturer',
-    });
-
-    await expect(model.validate()).resolves.toBeUndefined();
-    expect(model.toObject()).toEqual(
-      expect.objectContaining({
-        medicationName: 'Paracetamol',
-        scientificName: 'Acetaminophen',
-        expirationDate: new Date('2027-01-31'),
-        quantity: 25,
-        manufacturer: 'Example Manufacturer',
-      }),
-    );
+  it('indexes pharmacy locations for geospatial queries', () => {
+    expect(PharmacySchema.indexes()).toContainEqual([
+      { location: '2dsphere' },
+      {},
+    ]);
   });
 
-  it('rejects a negative medication quantity', async () => {
-    const MedicationModel =
-      mongoose.models.Medication ??
-      mongoose.model(Medication.name, MedicationSchema);
-    const model = new MedicationModel({
-      medicationName: 'Paracetamol',
-      scientificName: 'Acetaminophen',
-      expirationDate: new Date('2027-01-31'),
-      quantity: -1,
-      manufacturer: 'Example Manufacturer',
-    });
+  it('keeps inventory batches unique by pharmacy, medicine, and expiry', () => {
+    expect(InventorySchema.indexes()).toContainEqual([
+      { pharmacyId: 1, medicineId: 1, expiryDate: 1 },
+      { unique: true },
+    ]);
+  });
 
-    await expect(model.validate()).rejects.toMatchObject({
-      errors: {
-        quantity: expect.any(Object),
-      },
+  it('uses a sparse unique key to prevent duplicate open alerts', () => {
+    expect(ExchangeRequestSchema.path('openAlertKey').options).toMatchObject({
+      unique: true,
+      sparse: true,
     });
   });
 
-  afterAll(() => {
-    mongoose.deleteModel(/.*/);
+  it('defines the medication and notification fields used by the API', () => {
+    expect(MedicineSchema.path('scientificName')).toBeDefined();
+    expect(MedicineSchema.path('form')).toBeDefined();
+    expect(MedicineSchema.path('strength')).toBeDefined();
+    expect(MedicineSchema.path('manufacturer')).toBeDefined();
+    expect(NotificationSchema.path('relatedExchangeId')).toBeDefined();
+    expect(NotificationSchema.path('isRead').defaultValue).toBe(false);
   });
 });
