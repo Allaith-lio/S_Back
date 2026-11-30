@@ -17,7 +17,7 @@ function query<T>(value: T) {
 describe('AdminService', () => {
   const pharmacies = { findById: jest.fn(), findOneAndUpdate: jest.fn() };
   const inventory = {};
-  const medicines = {};
+  const medicines = { find: jest.fn(), create: jest.fn() };
   const exchanges = { find: jest.fn() };
   const notifications = { create: jest.fn().mockResolvedValue(undefined) };
   const session = {
@@ -42,6 +42,36 @@ describe('AdminService', () => {
       connection as unknown as Connection,
       config as unknown as ConfigService,
     );
+  });
+
+  it('lists catalog medicines with frontend-safe identifiers and fields', async () => {
+    const medicineId = new Types.ObjectId();
+    const medicine = {
+      _id: medicineId,
+      name: 'Amoxicillin',
+      scientificName: 'Amoxicillin trihydrate',
+      form: 'capsule',
+      strength: '500 mg',
+      manufacturer: 'Example Pharma',
+    };
+    const query = {
+      sort: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue([medicine]),
+    };
+    medicines.find.mockReturnValue(query);
+
+    await expect(service.listMedicines()).resolves.toEqual([
+      {
+        id: medicineId.toString(),
+        name: medicine.name,
+        scientific_name: medicine.scientificName,
+        form: medicine.form,
+        strength: medicine.strength,
+        manufacturer: medicine.manufacturer,
+      },
+    ]);
+    expect(medicines.find).toHaveBeenCalledWith({});
+    expect(query.sort).toHaveBeenCalledWith({ name: 1 });
   });
 
   it('updates GeoJSON coordinates when an admin changes pharmacy location', async () => {
@@ -75,7 +105,7 @@ describe('AdminService', () => {
           location: { type: 'Point', coordinates: [36, 32] },
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     );
   });
 

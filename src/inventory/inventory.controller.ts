@@ -17,6 +17,7 @@ import { Roles } from '../common/auth/roles.decorator';
 import type { AuthUser } from '../common/auth/auth-user.interface';
 import { CreateInventoryDto } from './dto/create-inventory.dto';
 import { UpdateInventoryDto } from './dto/update-inventory.dto';
+import { CreateMedicineDto } from './dto/create-medicine.dto';
 import { InventoryService } from './inventory.service';
 
 @Controller('inventory')
@@ -24,6 +25,16 @@ import { InventoryService } from './inventory.service';
 @Roles('pharmacy')
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}
+
+  @Get('catalog')
+  catalog() {
+    return this.inventoryService.catalog();
+  }
+
+  @Post('catalog')
+  createCatalogMedicine(@Body() dto: CreateMedicineDto) {
+    return this.inventoryService.createCatalogMedicine(dto);
+  }
 
   @Get()
   list(@CurrentUser() user: AuthUser) {

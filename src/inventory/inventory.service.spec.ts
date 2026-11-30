@@ -14,7 +14,7 @@ describe('InventoryService', () => {
     findOneAndUpdate: jest.fn(),
     findOneAndDelete: jest.fn(),
   };
-  const medicineModel = { exists: jest.fn() };
+  const medicineModel = { exists: jest.fn(), find: jest.fn(), findOne: jest.fn(), create: jest.fn() };
   const ownerId = new Types.ObjectId();
   const user: AuthUser = {
     sub: new Types.ObjectId().toString(),
@@ -29,6 +29,36 @@ describe('InventoryService', () => {
       inventoryModel as unknown as Model<Inventory>,
       medicineModel as unknown as Model<Medicine>,
     );
+  });
+
+  it('lists medicine catalog fields for the authenticated pharmacy UI', async () => {
+    const medicineId = new Types.ObjectId();
+    const query = {
+      sort: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue([
+        {
+          id: medicineId.toString(),
+          name: 'Paracetamol',
+          scientificName: 'Acetaminophen',
+          form: 'tablet',
+          strength: '500 mg',
+          manufacturer: 'Example',
+        },
+      ]),
+    };
+    medicineModel.find.mockReturnValue(query);
+
+    await expect(service.catalog()).resolves.toEqual([
+      {
+        id: medicineId.toString(),
+        name: 'Paracetamol',
+        scientific_name: 'Acetaminophen',
+        form: 'tablet',
+        strength: '500 mg',
+        manufacturer: 'Example',
+      },
+    ]);
+    expect(medicineModel.find).toHaveBeenCalledWith({});
   });
 
   it('lists only inventory belonging to the authenticated pharmacy', async () => {
@@ -73,9 +103,11 @@ describe('InventoryService', () => {
     const medicine = {
       _id: medicineId,
       id: medicineId.toString(),
-      name: 'Paracetamol',
-      scientificName: 'Acetaminophen',
-      manufacturer: 'Example',
+      name: 'TestMed',
+      scientificName: 'Test compound',
+      form: 'tablet',
+      strength: '500 mg',
+      manufacturer: 'Test Co',
     };
     const populated = {
       _id: batchId,
@@ -88,10 +120,14 @@ describe('InventoryService', () => {
       updatedAt: new Date('2026-01-01'),
     };
     const item = { populate: jest.fn().mockResolvedValue(populated) };
-    medicineModel.exists.mockResolvedValue({ _id: medicineId });
+    medicineModel.findOne.mockResolvedValue(medicine);
     inventoryModel.create.mockResolvedValue(item);
     const dto: CreateInventoryDto = {
-      medicine_id: medicineId.toString(),
+      name: 'TestMed',
+      scientificName: 'Test compound',
+      form: 'tablet',
+      strength: '500 mg',
+      manufacturer: 'Test Co',
       quantity: 8,
       expiry_date: '2027-01-01',
       low_stock_threshold: 2,
@@ -107,8 +143,75 @@ describe('InventoryService', () => {
     expect(inventoryModel.create).toHaveBeenCalledWith(
       expect.objectContaining({ pharmacyId: ownerId, medicineId }),
     );
-    expect(inventoryModel.create.mock.calls[0][0]).not.toHaveProperty(
-      'pharmacy_id',
+    expect(medicineModel.findOne).toHaveBeenCalledWith({
+      name: 'TestMed',
+      scientificName: 'Test compound',
+      form: 'tablet',
+      strength: '500 mg',
+      manufacturer: 'Test Co',
+    });
+  });
+
+  it('creates a new catalog medicine when it does not exist, then adds inventory', async () => {
+    const medicineId = new Types.ObjectId();
+    const batchId = new Types.ObjectId();
+    const newMedicine = {
+      _id: medicineId,
+      id: medicineId.toString(),
+      name: 'NewMed',
+      scientificName: 'New compound',
+      form: 'syrup',
+      strength: '100 ml',
+      manufacturer: 'New Co',
+    };
+    const populated = {
+      _id: batchId,
+      pharmacyId: ownerId,
+      medicineId: newMedicine,
+      quantity: 5,
+      expiryDate: new Date('2027-06-01'),
+      lowStockThreshold: 1,
+      createdAt: new Date('2026-01-01'),
+      updatedAt: new Date('2026-01-01'),
+    };
+    const item = { populate: jest.fn().mockResolvedValue(populated) };
+    medicineModel.findOne.mockResolvedValue(null);
+    medicineModel.create.mockResolvedValue(newMedicine);
+    inventoryModel.create.mockResolvedValue(item);
+    const dto: CreateInventoryDto = {
+      name: 'NewMed',
+      scientificName: 'New compound',
+      form: 'syrup',
+      strength: '100 ml',
+      manufacturer: 'New Co',
+      quantity: 5,
+      expiry_date: '2027-06-01',
+      low_stock_threshold: 1,
+    };
+
+    await expect(service.create(user, dto)).resolves.toMatchObject({
+      id: batchId.toString(),
+      pharmacy_id: ownerId.toString(),
+      medicine_id: medicineId.toString(),
+      quantity: 5,
+    });
+
+    expect(medicineModel.findOne).toHaveBeenCalledWith({
+      name: 'NewMed',
+      scientificName: 'New compound',
+      form: 'syrup',
+      strength: '100 ml',
+      manufacturer: 'New Co',
+    });
+    expect(medicineModel.create).toHaveBeenCalledWith({
+      name: 'NewMed',
+      scientificName: 'New compound',
+      form: 'syrup',
+      strength: '100 ml',
+      manufacturer: 'New Co',
+    });
+    expect(inventoryModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({ pharmacyId: ownerId, medicineId }),
     );
   });
 });

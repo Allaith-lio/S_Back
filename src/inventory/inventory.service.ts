@@ -13,6 +13,7 @@ import { Inventory } from '../schemas/inventory.schema';
 import { Medicine } from '../schemas/medication.schema';
 import { CreateInventoryDto } from './dto/create-inventory.dto';
 import { UpdateInventoryDto } from './dto/update-inventory.dto';
+import { CreateMedicineDto } from './dto/create-medicine.dto';
 
 type PopulatedMedicine = Medicine & { _id: Types.ObjectId };
 
@@ -36,6 +37,37 @@ export class InventoryService {
     private readonly medicines: Model<Medicine>,
   ) {}
 
+  async catalog() {
+    const medicines = await this.medicines.find({}).sort({ name: 1 }).exec();
+    return medicines.map((medicine) => ({
+      id: medicine.id,
+      name: medicine.name,
+      scientific_name: medicine.scientificName,
+      form: medicine.form,
+      strength: medicine.strength,
+      manufacturer: medicine.manufacturer,
+    }));
+  }
+
+  async createCatalogMedicine(dto: CreateMedicineDto) {
+    try {
+      const medicine = await this.medicines.create(dto);
+      return {
+        id: medicine.id,
+        name: medicine.name,
+        scientific_name: medicine.scientificName,
+        form: medicine.form,
+        strength: medicine.strength,
+        manufacturer: medicine.manufacturer,
+      };
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictException('This medicine is already in the catalog');
+      }
+      throw error;
+    }
+  }
+
   async list(user: AuthUser) {
     const pharmacyId = getPharmacyId(user);
     const items = await this.inventory
@@ -48,9 +80,26 @@ export class InventoryService {
 
   async create(user: AuthUser, dto: CreateInventoryDto) {
     const pharmacyId = getPharmacyId(user);
-    const medicineId = parseObjectId(dto.medicine_id);
-    if (!(await this.medicines.exists({ _id: medicineId }))) {
-      throw new NotFoundException('Medicine not found');
+
+    const medicine = await this.medicines.findOne({
+      name: dto.name,
+      scientificName: dto.scientificName,
+      form: dto.form,
+      strength: dto.strength,
+      manufacturer: dto.manufacturer,
+    });
+    let medicineId: Types.ObjectId;
+    if (medicine) {
+      medicineId = medicine._id;
+    } else {
+      const newMedicine = await this.medicines.create({
+        name: dto.name,
+        scientificName: dto.scientificName,
+        form: dto.form,
+        strength: dto.strength,
+        manufacturer: dto.manufacturer,
+      });
+      medicineId = newMedicine._id;
     }
 
     try {
@@ -98,7 +147,7 @@ export class InventoryService {
       .findOneAndUpdate(
         { _id: inventoryId, pharmacyId },
         { $set: update },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       )
       .populate<{ medicineId: PopulatedMedicine }>('medicineId')
       .exec();

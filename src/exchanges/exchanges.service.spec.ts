@@ -309,11 +309,18 @@ describe('ExchangesService', () => {
         $inc: { quantity: -3 },
         $set: { snoozedUntil: null },
       },
-      expect.objectContaining({ session, new: true }),
+      expect.objectContaining({ session, returnDocument: 'after' }),
     );
     expect(receivingBatch.quantity).toBe(5);
     expect(receivingBatch.snoozedUntil).toBeNull();
     expect(receivingBatch.save).toHaveBeenCalledWith({ session });
+    expect(notifications.create).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ pharmacyId: requesterId }),
+        expect.objectContaining({ pharmacyId: providerId }),
+      ]),
+      { session, ordered: true },
+    );
     expect(exchange.status).toBe('completed');
     expect(exchange.openAlertKey).toBeUndefined();
     expect(session.withTransaction).toHaveBeenCalledTimes(1);
@@ -389,7 +396,7 @@ describe('ExchangesService', () => {
         ]),
       }),
       { $set: { lastReminderAt: now } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     expect(notifications.create).toHaveBeenCalledWith(
       expect.objectContaining({

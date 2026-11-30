@@ -1,22 +1,19 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import { Connection, HydratedDocument, Model, Types } from 'mongoose';
 import { readNonNegativeInteger } from '../common/config/numeric-setting';
 import { parseObjectId } from '../common/validation/object-id';
-import { CreateAdminInventoryDto } from './dto/create-admin-inventory.dto';
-import { UpdatePharmacyDto } from './dto/update-pharmacy.dto';
 import { ExchangeRequest } from '../schemas/exchange-request.schema';
 import { Inventory } from '../schemas/inventory.schema';
 import { Medicine } from '../schemas/medication.schema';
 import { Notification } from '../schemas/notification.schema';
 import { Pharmacy } from '../schemas/pharmacy.schema';
-import { UpdateInventoryDto } from '../inventory/dto/update-inventory.dto';
+import { UpdatePharmacyDto } from './dto/update-pharmacy.dto';
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
@@ -33,6 +30,11 @@ export class AdminService {
     @InjectConnection() private readonly connection: Connection,
     private readonly config: ConfigService,
   ) {}
+
+  async listMedicines() {
+    const medicines = await this.medicines.find({}).sort({ name: 1 }).exec();
+    return medicines.map(serializeMedicine);
+  }
 
   async listPharmacies() {
     const pharmacies = await this.pharmacies
@@ -82,7 +84,7 @@ export class AdminService {
     if (dto.latitude !== undefined) update.latitude = dto.latitude;
     if (dto.longitude !== undefined) update.longitude = dto.longitude;
     const updated = await this.pharmacies
-      .findOneAndUpdate({ _id: pharmacyId }, { $set: update }, { new: true })
+      .findOneAndUpdate({ _id: pharmacyId }, { $set: update }, { returnDocument: 'after' })
       .exec();
     if (!updated) {
       throw new NotFoundException('Pharmacy not found');
@@ -165,75 +167,15 @@ export class AdminService {
       }
       filter.pharmacyId = pharmacyId;
     }
-    return this.inventory
+    const items = await this.inventory
       .find(filter)
-      .populate('medicineId')
+      .populate<{
+        medicineId: HydratedDocument<Medicine>;
+        pharmacyId: HydratedDocument<Pharmacy>;
+      }>(['medicineId', 'pharmacyId'])
       .sort({ pharmacyId: 1, expiryDate: 1 })
       .exec();
-  }
-
-  async createInventory(dto: CreateAdminInventoryDto) {
-    const pharmacyId = parseObjectId(dto.pharmacy_id);
-    const medicineId = parseObjectId(dto.medicine_id);
-    if (!(await this.pharmacies.exists({ _id: pharmacyId, isActive: true }))) {
-      throw new NotFoundException('Active pharmacy not found');
-    }
-    if (!(await this.medicines.exists({ _id: medicineId }))) {
-      throw new NotFoundException('Medicine not found');
-    }
-    try {
-      return await this.inventory.create({
-        pharmacyId,
-        medicineId,
-        quantity: dto.quantity,
-        expiryDate: new Date(dto.expiry_date),
-        lowStockThreshold: dto.low_stock_threshold,
-      });
-    } catch (error) {
-      if (isDuplicateKeyError(error)) {
-        throw new ConflictException(
-          'This medicine batch already exists for the pharmacy',
-        );
-      }
-      throw error;
-    }
-  }
-
-  async updateInventory(id: string, dto: UpdateInventoryDto) {
-    if (Object.keys(dto).length === 0) {
-      throw new BadRequestException('At least one inventory field is required');
-    }
-    const inventoryId = parseObjectId(id);
-    const update: Record<string, number | Date | null> = {
-      snoozedUntil: null,
-    };
-    if (dto.quantity !== undefined) update.quantity = dto.quantity;
-    if (dto.expiry_date !== undefined) {
-      update.expiryDate = new Date(dto.expiry_date);
-    }
-    if (dto.low_stock_threshold !== undefined) {
-      update.lowStockThreshold = dto.low_stock_threshold;
-    }
-    const updated = await this.inventory
-      .findOneAndUpdate(
-        { _id: inventoryId },
-        { $set: update },
-        { new: true, runValidators: true },
-      )
-      .exec();
-    if (!updated) {
-      throw new NotFoundException('Inventory item not found');
-    }
-    return updated;
-  }
-
-  async deleteInventory(id: string): Promise<void> {
-    const deleted = await this.inventory
-      .findByIdAndDelete(parseObjectId(id))
-      .exec();
-    if (!deleted) {
-      throw new NotFoundException('Inventory item not found');
-    }
+    return items.map(serializeAdminInventoryItem);
   }
 
   listExchanges() {
@@ -278,11 +220,54 @@ export class AdminService {
   }
 }
 
-function isDuplicateKeyError(error: unknown): error is { code: number } {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 11000
-  );
+function serializeMedicine(
+  medicine: Medicine & { _id: Types.ObjectId },
+) {
+  return {
+    id: medicine._id.toString(),
+    name: medicine.name,
+    scientific_name: medicine.scientificName,
+    form: medicine.form,
+    strength: medicine.strength,
+    manufacturer: medicine.manufacturer,
+  };
+}
+
+function serializeAdminInventoryItem(item: {
+  _id: Types.ObjectId;
+  pharmacyId: HydratedDocument<Pharmacy> | Types.ObjectId;
+  medicineId: HydratedDocument<Medicine> | Types.ObjectId;
+  quantity: number;
+  expiryDate: Date;
+  lowStockThreshold: number;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  const { pharmacyId, medicineId } = item;
+  if (
+    pharmacyId instanceof Types.ObjectId ||
+    medicineId instanceof Types.ObjectId
+  ) {
+    throw new NotFoundException('Inventory reference is missing');
+  }
+  return {
+    id: item._id.toString(),
+    pharmacy_id: pharmacyId._id.toString(),
+    pharmacy_name: pharmacyId.name,
+    village: pharmacyId.village,
+    pharmacy_active: pharmacyId.isActive,
+    medicine_id: medicineId._id.toString(),
+    medicine: {
+      name: medicineId.name,
+      scientific_name: medicineId.scientificName,
+      form: medicineId.form,
+      strength: medicineId.strength,
+      manufacturer: medicineId.manufacturer,
+    },
+    quantity: item.quantity,
+    expiry_date: item.expiryDate.toISOString().slice(0, 10),
+    low_stock_threshold: item.lowStockThreshold,
+    created_at: item.createdAt,
+    updated_at: item.updatedAt,
+  };
 }

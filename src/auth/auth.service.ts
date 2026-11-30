@@ -124,7 +124,20 @@ export class AuthService {
       pharmacyId: user.pharmacyId?.toString() ?? null,
     });
 
-    return { access_token: accessToken, role: user.role };
+    let userData: { name?: string; pharmacy_name?: string; village?: string; phone?: string } = {};
+    if (user.role === 'pharmacy' && user.pharmacyId) {
+      const pharmacy = await this.pharmacies.findById(user.pharmacyId).exec();
+      if (pharmacy) {
+        userData = {
+          name: user.name,
+          pharmacy_name: pharmacy.name,
+          village: pharmacy.village,
+          phone: pharmacy.phone,
+        };
+      }
+    }
+
+    return { access_token: accessToken, role: user.role, ...userData };
   }
 }
 

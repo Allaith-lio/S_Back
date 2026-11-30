@@ -51,7 +51,7 @@ export class NotificationsService {
       .findOneAndUpdate(
         { _id: notificationId, pharmacyId },
         { $set: { isRead: true } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .exec();
     if (!updated) {

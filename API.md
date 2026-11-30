@@ -11,7 +11,7 @@ Sanad is a medicine inventory platform for rural pharmacies. The system monitors
 
 | Role | Can do |
 |------|--------|
-| `admin` | Full access: view, create, edit, delete everything for ALL pharmacies (pharmacies, inventory, exchanges, notifications). Created via a seed script, never through public registration. |
+| `admin` | Manage pharmacy accounts (list, edit, deactivate). Read-only access to everything else: all pharmacies' inventory, the medicine catalog, exchanges and notifications. Cannot add or edit medicines or inventory — only pharmacy owners manage their own data. Created via a seed script, never through public registration. |
 | `pharmacy` | Full CRUD on ITS OWN inventory only. Can NOT see any other pharmacy's inventory. Sees only exchange requests that involve its own pharmacy. |
 
 Enforcement rules:
@@ -86,6 +86,15 @@ awaiting_owner --confirm--> pending --accept--> accepted --complete--> completed
 | 4 | POST | `/inventory` | Add a medicine (medicine_id, quantity, expiry_date, low_stock_threshold) |
 | 5 | PATCH | `/inventory/:id` | Update quantity, expiry date, or threshold |
 | 6 | DELETE | `/inventory/:id` | Delete an inventory item |
+| 6a | GET | `/inventory/catalog` | List medicine catalog choices (authenticated pharmacy) |
+
+### Medicine catalog (pharmacy owners add entries; admins read only)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/admin/medicines` | List medicine catalog |
+
+Pharmacy owners read and add catalog entries through `/inventory/catalog`. Catalog entries are global; adding one makes it available to all pharmacies.
 
 ### Exchanges (5)
 
@@ -105,19 +114,16 @@ awaiting_owner --confirm--> pending --accept--> accepted --complete--> completed
 | 13 | PATCH | `/notifications/:id/read` | Mark a notification as read |
 | 14 | GET | `/dashboard` | Summary numbers (low-stock count, expiring count, pending requests) |
 
-### Admin only, role = admin (full access to everything)
+### Admin only, role = admin (pharmacy management + read-only oversight)
 
 | # | Method | Endpoint | Description |
 |---|--------|----------|-------------|
 | 15 | GET | `/admin/pharmacies` | List all pharmacies |
 | 16 | PATCH | `/admin/pharmacies/:id` | Edit a pharmacy |
-| 17 | DELETE | `/admin/pharmacies/:id` | Delete a pharmacy |
-| 18 | GET | `/admin/inventory` | View all inventory (filter with `?pharmacy_id=`) |
-| 19 | POST | `/admin/inventory` | Add inventory for any pharmacy (requires `pharmacy_id`) |
-| 20 | PATCH | `/admin/inventory/:id` | Edit any inventory item |
-| 21 | DELETE | `/admin/inventory/:id` | Delete any inventory item |
-| 22 | GET | `/admin/exchanges` | View all exchange requests |
-| 23 | GET | `/admin/stats` | System-wide statistics |
+| 17 | DELETE | `/admin/pharmacies/:id` | Deactivate a pharmacy |
+| 18 | GET | `/admin/inventory` | View all inventory read-only (filter with `?pharmacy_id=`) |
+| 19 | GET | `/admin/exchanges` | View all exchange requests |
+| 20 | GET | `/admin/stats` | System-wide statistics |
 
 The automatic job has no endpoint. It is an internal scheduled function.
 
@@ -173,6 +179,6 @@ Build priority: endpoints 1 to 14 plus the job are the MVP. Admin endpoints (15 
 - The default minimum remaining shelf life is 3 days (`MIN_SHELF_LIFE_DAYS=3`). Candidate selection and completion both enforce it.
 - Pharmacy deletion is implemented as deactivation. The pharmacy, inventory, and historical notifications remain; its owner can no longer log in or use pharmacy routes, and its open exchanges are failed with a notice to the other pharmacy.
 - Inventory records are kept as separate medicine batches by expiry date.
-- The medicine catalog is seeded separately because the API accepts `medicine_id` but does not define a medicine-creation endpoint. Configure `MEDICINES_JSON`, run `npm run build`, then `npm run seed:medicines`; the command prints each seeded medicine ID.
+- Admins can list catalog medicines through `GET /admin/medicines`. Pharmacy owners read and add catalog entries through `GET` and `POST /inventory/catalog`; inventory creation continues to reference the selected catalog entry by `medicine_id`. The seed script remains available for initial catalog loading.
 - Admin accounts cannot be registered publicly. Configure `ADMIN_EMAIL` and `ADMIN_PASSWORD`, run `npm run build`, then `npm run seed:admin`.
 - `.env.example` lists the expected configuration. Keep real credentials only in the ignored local `.env` file.

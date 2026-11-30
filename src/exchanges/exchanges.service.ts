@@ -295,7 +295,7 @@ export class ExchangesService {
               expiryDate: { $gte: this.minimumExpiryDate() },
             },
             { $inc: { quantity: -exchange.quantity }, $set: { snoozedUntil: null } },
-            { new: true, session },
+            { returnDocument: 'after', session },
           )
           .exec();
         if (!source) {
@@ -356,7 +356,7 @@ export class ExchangesService {
               relatedExchangeId: exchange._id,
             },
           ],
-          { session },
+          { session, ordered: true },
         );
       });
     } finally {
@@ -452,7 +452,7 @@ export class ExchangesService {
             ],
           },
           { $set: { lastReminderAt: now } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .exec();
       if (!claimed) continue;
