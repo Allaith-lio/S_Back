@@ -47,14 +47,14 @@ export class ExchangesService {
     const pharmacy = await this.getPharmacy(user);
     const requests = await this.exchanges
       .find({
-        requesterPharmacyId: pharmacy._id,
-        status: { $in: ['awaiting_owner', 'open', 'requested', 'accepted'] },
+        providerPharmacyId: pharmacy._id,
+        status: { $in: ['requested', 'accepted'] },
       })
       .sort({ createdAt: -1 })
       .exec();
     return Promise.all(
       requests.map((exchange) =>
-        this.serializeOutgoing(exchange, pharmacy),
+        this.serializeIncoming(exchange, pharmacy),
       ),
     );
   }
@@ -63,16 +63,14 @@ export class ExchangesService {
     const pharmacy = await this.getPharmacy(user);
     const requests = await this.exchanges
       .find({
-        $or: [
-          { providerPharmacyId: pharmacy._id },
-          { status: 'open' },
-        ],
+        requesterPharmacyId: pharmacy._id,
+        status: { $in: ['awaiting_owner', 'open', 'requested', 'accepted', 'completed', 'dismissed', 'failed'] },
       })
       .sort({ createdAt: -1 })
       .exec();
     return Promise.all(
       requests.map((exchange) =>
-        this.serializeIncoming(exchange, pharmacy),
+        this.serializeOutgoing(exchange, pharmacy),
       ),
     );
   }
