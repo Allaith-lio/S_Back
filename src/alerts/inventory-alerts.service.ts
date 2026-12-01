@@ -38,7 +38,7 @@ export class InventoryAlertsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    const expression = this.config.get<string>('JOB_CRON', '0 */3 * * *');
+    const expression = this.config.get<string>('JOB_CRON', '* * * * *');
     if (!cron.validate(expression)) {
       throw new Error('JOB_CRON is not a valid cron expression');
     }
