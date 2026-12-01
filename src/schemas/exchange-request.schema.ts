@@ -8,6 +8,8 @@ export type ExchangeReason = (typeof EXCHANGE_REASONS)[number];
 
 export const EXCHANGE_STATUSES = [
   'awaiting_owner',
+  'open',
+  'requested',
   'pending',
   'accepted',
   'completed',

@@ -24,12 +24,6 @@ import { Medicine } from '../schemas/medication.schema';
 import { NOTIFICATION_TYPES, Notification } from '../schemas/notification.schema';
 import { Pharmacy } from '../schemas/pharmacy.schema';
 
-type Candidate = {
-  pharmacy: HydratedDocument<Pharmacy>;
-  inventory: HydratedDocument<Inventory> | null;
-  distanceKm: number;
-};
-
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
@@ -53,8 +47,26 @@ export class ExchangesService {
     const pharmacy = await this.getPharmacy(user);
     const requests = await this.exchanges
       .find({
-        providerPharmacyId: pharmacy._id,
-        status: { $in: ['pending', 'accepted'] },
+        requesterPharmacyId: pharmacy._id,
+        status: { $in: ['awaiting_owner', 'open', 'requested', 'accepted'] },
+      })
+      .sort({ createdAt: -1 })
+      .exec();
+    return Promise.all(
+      requests.map((exchange) =>
+        this.serializeOutgoing(exchange, pharmacy),
+      ),
+    );
+  }
+
+  async outgoing(user: AuthUser) {
+    const pharmacy = await this.getPharmacy(user);
+    const requests = await this.exchanges
+      .find({
+        $or: [
+          { providerPharmacyId: pharmacy._id },
+          { status: 'open' },
+        ],
       })
       .sort({ createdAt: -1 })
       .exec();
@@ -65,15 +77,18 @@ export class ExchangesService {
     );
   }
 
-  async outgoing(user: AuthUser) {
+  async listAvailable(user: AuthUser) {
     const pharmacy = await this.getPharmacy(user);
     const requests = await this.exchanges
-      .find({ requesterPharmacyId: pharmacy._id })
+      .find({
+        status: 'open',
+        requesterPharmacyId: { $ne: pharmacy._id },
+      })
       .sort({ createdAt: -1 })
       .exec();
     return Promise.all(
       requests.map((exchange) =>
-        this.serializeOutgoing(exchange, pharmacy),
+        this.serializeAvailable(exchange, pharmacy),
       ),
     );
   }
@@ -131,90 +146,69 @@ export class ExchangesService {
     }
 
     exchange.quantity = quantity;
-    const candidate = await this.findCandidate(exchange, pharmacy, quantity);
-    if (!candidate) {
-      return this.failRequest(
-        exchange,
-        pharmacy,
-        'No suitable pharmacy was found for this request',
-      );
-    }
-
-    exchange.providerPharmacyId = candidate.pharmacy._id;
-    exchange.providerInventoryId = candidate.inventory?._id ?? null;
-    exchange.status = 'pending';
-    exchange.attemptNumber = 1;
-    exchange.triedPharmacyIds = [candidate.pharmacy._id];
+    exchange.status = 'open';
+    exchange.openAlertKey = undefined;
     await exchange.save();
-    await this.notifyProvider(exchange, pharmacy, candidate);
     return { id: exchange.id, status: exchange.status };
   }
 
-  private async dismiss(
-    exchange: HydratedDocument<ExchangeRequest>,
-    pharmacy: HydratedDocument<Pharmacy>,
+  async requestExchange(
+    user: AuthUser,
+    exchangeIdValue: string,
   ) {
-    const session = await this.connection.startSession();
-    try {
-      await session.withTransaction(async () => {
-        const current = await this.exchanges
-          .findOne({
-            _id: exchange._id,
-            requesterPharmacyId: pharmacy._id,
-            status: 'awaiting_owner',
-          })
-          .session(session)
-          .exec();
-        if (!current) {
-          throw new ConflictException(
-            'This request is no longer awaiting confirmation',
-          );
-        }
-        current.status = 'dismissed';
-        current.openAlertKey = undefined;
-        await current.save({ session });
-        await this.inventory.updateOne(
-          { _id: current.requesterInventoryId, pharmacyId: pharmacy._id },
-          {
-            $set: {
-              snoozedUntil: new Date(Date.now() + DAY_IN_MS),
-            },
-          },
-          { session },
-        );
-        exchange.status = current.status;
-      });
-    } finally {
-      await session.endSession();
+    const pharmacy = await this.getPharmacy(user);
+    const exchange = await this.getExchange(exchangeIdValue);
+
+    if (exchange.status !== 'open') {
+      throw new ConflictException('This exchange is no longer available');
     }
+    if (exchange.requesterPharmacyId.equals(pharmacy._id)) {
+      throw new ForbiddenException('You cannot request your own exchange');
+    }
+
+    exchange.providerPharmacyId = pharmacy._id;
+    exchange.status = 'requested';
+    await exchange.save();
+
+    const requester = await this.pharmacies.findById(exchange.requesterPharmacyId).exec();
+    const medicine = await this.medicines.findById(exchange.medicineId).exec();
+    if (!requester || !medicine) {
+      throw new NotFoundException('Exchange data not found');
+    }
+
+    await this.createNotification(
+      requester._id,
+      `${pharmacy.name} wants to exchange ${medicine.name} (qty: ${exchange.quantity}). Accept or decline?`,
+      'exchange_request',
+      exchange._id,
+    );
+
     return { id: exchange.id, status: exchange.status };
   }
 
-  async respond(
+  async acceptRequest(
     user: AuthUser,
     exchangeIdValue: string,
     action: 'accept' | 'reject',
   ) {
     const pharmacy = await this.getPharmacy(user);
     const exchange = await this.getExchange(exchangeIdValue);
-    if (!exchange.providerPharmacyId) {
-      throw new ConflictException('This request has no provider');
-    }
-    this.assertPharmacy(exchange.providerPharmacyId, pharmacy._id);
-    if (exchange.status !== 'pending') {
-      throw new ConflictException('This request is not awaiting a response');
+    this.assertPharmacy(exchange.requesterPharmacyId, pharmacy._id);
+
+    if (exchange.status !== 'requested' || !exchange.providerPharmacyId) {
+      throw new ConflictException('This exchange is not awaiting your response');
     }
 
     if (action === 'reject') {
-      return this.retryWithNextProvider(exchange);
-    }
-
-    if (!(await this.providerCanFulfill(exchange, pharmacy._id))) {
-      return this.retryWithNextProvider(exchange);
+      exchange.providerPharmacyId = null;
+      exchange.status = 'open';
+      await exchange.save();
+      return { id: exchange.id, status: exchange.status };
     }
 
     exchange.status = 'accepted';
     await exchange.save();
+
     const [requester, provider] = await Promise.all([
       this.pharmacies.findById(exchange.requesterPharmacyId).exec(),
       this.pharmacies.findById(exchange.providerPharmacyId).exec(),
@@ -222,6 +216,7 @@ export class ExchangesService {
     if (!requester || !provider) {
       throw new NotFoundException('A pharmacy associated with this request was not found');
     }
+
     await Promise.all([
       this.createNotification(
         requester._id,
@@ -243,6 +238,15 @@ export class ExchangesService {
       requester_phone: requester.phone,
       provider_phone: provider.phone,
     };
+  }
+
+  async respond(
+    user: AuthUser,
+    exchangeIdValue: string,
+    action: 'accept' | 'reject',
+  ) {
+    // Legacy endpoint - redirect to acceptRequest
+    return this.acceptRequest(user, exchangeIdValue, action);
   }
 
   async complete(user: AuthUser, exchangeIdValue: string) {
@@ -280,15 +284,33 @@ export class ExchangesService {
         const receiverId = requesterIsGiver ? providerId : requesterId;
         const sourceInventoryId = requesterIsGiver
           ? exchange.requesterInventoryId
-          : exchange.providerInventoryId;
-        if (!sourceInventoryId) {
-          throw new ConflictException('The giving inventory batch is unavailable');
+          : null;
+
+        // For manual exchange, provider needs to specify which inventory item they give
+        // We'll use their inventory for the same medicine
+        const providerInventory = await this.inventory
+          .findOne({
+            pharmacyId: providerId,
+            medicineId: exchange.medicineId,
+            quantity: { $gte: exchange.quantity },
+          })
+          .session(session)
+          .exec();
+
+        if (!providerInventory) {
+          throw new ConflictException(
+            'The provider pharmacy does not have enough stock of this medicine',
+          );
         }
+
+        const actualSourceInventoryId = requesterIsGiver
+          ? exchange.requesterInventoryId
+          : providerInventory._id;
 
         const source = await this.inventory
           .findOneAndUpdate(
             {
-              _id: sourceInventoryId,
+              _id: actualSourceInventoryId,
               pharmacyId: giverId,
               medicineId: exchange.medicineId,
               quantity: { $gte: exchange.quantity },
@@ -473,6 +495,46 @@ export class ExchangesService {
     }
   }
 
+  private async dismiss(
+    exchange: HydratedDocument<ExchangeRequest>,
+    pharmacy: HydratedDocument<Pharmacy>,
+  ) {
+    const session = await this.connection.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const current = await this.exchanges
+          .findOne({
+            _id: exchange._id,
+            requesterPharmacyId: pharmacy._id,
+            status: 'awaiting_owner',
+          })
+          .session(session)
+          .exec();
+        if (!current) {
+          throw new ConflictException(
+            'This request is no longer awaiting confirmation',
+          );
+        }
+        current.status = 'dismissed';
+        current.openAlertKey = undefined;
+        await current.save({ session });
+        await this.inventory.updateOne(
+          { _id: current.requesterInventoryId, pharmacyId: pharmacy._id },
+          {
+            $set: {
+              snoozedUntil: new Date(Date.now() + DAY_IN_MS),
+            },
+          },
+          { session },
+        );
+        exchange.status = current.status;
+      });
+    } finally {
+      await session.endSession();
+    }
+    return { id: exchange.id, status: exchange.status };
+  }
+
   private async getPharmacy(user: AuthUser) {
     const pharmacyId = getPharmacyId(user);
     const pharmacy = await this.pharmacies.findById(pharmacyId).exec();
@@ -496,163 +558,6 @@ export class ExchangesService {
     if (!expected.equals(actual)) {
       throw new ForbiddenException('You cannot access another pharmacy’s request');
     }
-  }
-
-  private async findCandidate(
-    exchange: HydratedDocument<ExchangeRequest>,
-    requester: HydratedDocument<Pharmacy>,
-    quantity: number,
-  ): Promise<Candidate | null> {
-    const excludedIds = [
-      requester._id,
-      ...exchange.triedPharmacyIds,
-    ];
-    const pharmacies = await this.pharmacies
-      .find({ isActive: true, _id: { $nin: excludedIds } })
-      .exec();
-    const ordered = pharmacies
-      .map((pharmacy) => ({
-        pharmacy,
-        distanceKm: haversineDistanceKm(requester, pharmacy),
-      }))
-      .sort((left, right) => left.distanceKm - right.distanceKm);
-
-    for (const candidate of ordered) {
-      const stocks = await this.inventory
-        .find({
-          pharmacyId: candidate.pharmacy._id,
-          medicineId: exchange.medicineId,
-        })
-        .sort({ expiryDate: 1 })
-        .exec();
-      if (exchange.reason === 'low_stock') {
-        const inventory = stocks.find(
-          (stock) =>
-            stock.quantity - stock.lowStockThreshold >= quantity &&
-            stock.expiryDate >= this.minimumExpiryDate(),
-        );
-        if (inventory) return { ...candidate, inventory };
-      } else if (
-        stocks.length === 0 ||
-        stocks.some((stock) => stock.quantity <= stock.lowStockThreshold)
-      ) {
-        return { ...candidate, inventory: null };
-      }
-    }
-    return null;
-  }
-
-  private async providerCanFulfill(
-    exchange: HydratedDocument<ExchangeRequest>,
-    providerId: Types.ObjectId,
-  ): Promise<boolean> {
-    if (exchange.reason === 'low_stock') {
-      if (!exchange.providerInventoryId) return false;
-      const stock = await this.inventory
-        .findOne({
-          _id: exchange.providerInventoryId,
-          pharmacyId: providerId,
-          medicineId: exchange.medicineId,
-          quantity: { $gte: exchange.quantity },
-          expiryDate: { $gte: this.minimumExpiryDate() },
-        })
-        .exec();
-      return Boolean(
-        stock &&
-          stock.quantity - stock.lowStockThreshold >= exchange.quantity,
-      );
-    }
-    const stocks = await this.inventory
-      .find({ pharmacyId: providerId, medicineId: exchange.medicineId })
-      .exec();
-    return (
-      stocks.length === 0 ||
-      stocks.some((stock) => stock.quantity <= stock.lowStockThreshold)
-    );
-  }
-
-  private async retryWithNextProvider(
-    exchange: HydratedDocument<ExchangeRequest>,
-  ) {
-    const requester = await this.pharmacies
-      .findById(exchange.requesterPharmacyId)
-      .exec();
-    if (!requester) {
-      throw new NotFoundException('Requester pharmacy was not found');
-    }
-
-    const maxAttempts = readPositiveInteger(
-      this.config,
-      'MAX_EXCHANGE_ATTEMPTS',
-      3,
-    );
-    if (exchange.attemptNumber >= maxAttempts) {
-      return this.failRequest(
-        exchange,
-        requester,
-        'No suitable pharmacy was found after the maximum attempts',
-      );
-    }
-
-    const candidate = await this.findCandidate(
-      exchange,
-      requester,
-      exchange.quantity,
-    );
-    if (!candidate) {
-      return this.failRequest(
-        exchange,
-        requester,
-        'No more suitable pharmacies were found',
-      );
-    }
-
-    exchange.providerPharmacyId = candidate.pharmacy._id;
-    exchange.providerInventoryId = candidate.inventory?._id ?? null;
-    exchange.status = 'pending';
-    exchange.attemptNumber += 1;
-    exchange.triedPharmacyIds.push(candidate.pharmacy._id);
-    await exchange.save();
-    await this.notifyProvider(exchange, requester, candidate);
-    return { id: exchange.id, status: exchange.status };
-  }
-
-  private async failRequest(
-    exchange: HydratedDocument<ExchangeRequest>,
-    requester: HydratedDocument<Pharmacy>,
-    message: string,
-  ) {
-    exchange.status = 'failed';
-    exchange.openAlertKey = undefined;
-    await exchange.save();
-    await this.createNotification(
-      requester._id,
-      message,
-      'exchange_status',
-      exchange._id,
-    );
-    return { id: exchange.id, status: exchange.status };
-  }
-
-  private async notifyProvider(
-    exchange: HydratedDocument<ExchangeRequest>,
-    requester: HydratedDocument<Pharmacy>,
-    candidate: Candidate,
-  ) {
-    const medicine = await this.medicines
-      .findById(exchange.medicineId)
-      .select('name')
-      .exec();
-    if (!medicine) {
-      throw new NotFoundException('Medicine associated with this request was not found');
-    }
-    const distance = candidate.distanceKm.toFixed(1);
-    await this.createNotification(
-      candidate.pharmacy._id,
-      `Request: ${medicine.name}, quantity ${exchange.quantity}, from ${requester.name} in ${requester.village} (${distance} km away).`,
-      'exchange_request',
-      exchange._id,
-    );
   }
 
   private async serializeIncoming(
@@ -724,6 +629,50 @@ export class ExchangesService {
           }
         : {}),
     };
+  }
+
+  private async serializeAvailable(
+    exchange: HydratedDocument<ExchangeRequest>,
+    pharmacy: HydratedDocument<Pharmacy>,
+  ) {
+    const [requester, medicine] = await Promise.all([
+      this.pharmacies
+        .findById(exchange.requesterPharmacyId)
+        .select('name village phone latitude longitude')
+        .exec(),
+      this.medicines.findById(exchange.medicineId).select('name').exec(),
+    ]);
+    if (!requester || !medicine) {
+      throw new NotFoundException('Exchange request data was not found');
+    }
+    return {
+      id: exchange.id,
+      medicine: medicine.name,
+      quantity: exchange.quantity,
+      requester_pharmacy: requester.name,
+      village: requester.village,
+      distance_km: Number(haversineDistanceKm(pharmacy, requester).toFixed(1)),
+      reason: exchange.reason,
+      status: exchange.status,
+      created_at: exchange.createdAt,
+    };
+  }
+
+  private async failRequest(
+    exchange: HydratedDocument<ExchangeRequest>,
+    requester: HydratedDocument<Pharmacy>,
+    message: string,
+  ) {
+    exchange.status = 'failed';
+    exchange.openAlertKey = undefined;
+    await exchange.save();
+    await this.createNotification(
+      requester._id,
+      message,
+      'exchange_status',
+      exchange._id,
+    );
+    return { id: exchange.id, status: exchange.status };
   }
 
   private async createNotification(

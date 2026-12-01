@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Patch,
+  Post,
   UseGuards,
 } from '@nestjs/common';
 import type { AuthUser } from '../common/auth/auth-user.interface';
@@ -29,6 +30,25 @@ export class ExchangesController {
   @Get('outgoing')
   outgoing(@CurrentUser() user: AuthUser) {
     return this.exchangesService.outgoing(user);
+  }
+
+  @Get('available')
+  listAvailable(@CurrentUser() user: AuthUser) {
+    return this.exchangesService.listAvailable(user);
+  }
+
+  @Post(':id/request')
+  requestExchange(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.exchangesService.requestExchange(user, id);
+  }
+
+  @Patch(':id/accept')
+  acceptRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: RespondExchangeDto,
+  ) {
+    return this.exchangesService.acceptRequest(user, id, dto.action);
   }
 
   @Patch(':id/confirm')
